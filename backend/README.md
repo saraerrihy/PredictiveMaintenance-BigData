@@ -13,12 +13,30 @@ uvicorn backend.api.main:app --reload --port 8000
 
 La documentation interactive est disponible sur `http://localhost:8000/docs`; l’état de santé est exposé sur `/api/health`.
 
+## Tests backend
+
+Installer les dépendances de test séparément de l'image d'exécution :
+
+```powershell
+pip install -r backend/requirements-dev.txt
+python -m pytest backend/tests -q
+```
+
 ## Modules
 
 - `api/` : routes FastAPI, schémas de réponse et stockage SQLite des statuts.
 - `ml/` : préparation des mesures, entraînement et scoring Isolation Forest.
-- `processing/` : ETL Spark vers Parquet et agrégats journaliers.
+- `processing/` : ETL Spark vers les couches Delta Bronze, Silver et Gold.
 - `Dockerfile` et `requirements.txt` : image et dépendances du service API.
+
+Pour exécuter l’ETL Spark hors d’Airflow, installer les dépendances Spark depuis la racine :
+
+```powershell
+pip install -r requirements.txt
+python -m backend.processing.spark_etl --input data/raw/dataset_train.csv --output data/processed
+```
+
+Le dossier de sortie contient les tables Delta `bronze`, `silver` et `gold`, ainsi que `quality.json`. Silver est partitionnée par `event_date`. Great Expectations valide les timestamps et dates Silver, l’unicité des dates Gold et les comptes journaliers positifs; un échec écrit le rapport de qualité puis fait échouer la tâche. Le chemin historique `telemetry_path` dans le rapport pointe désormais vers Silver et `daily_metrics_path` vers Gold. La lecture JSONL des archives Kafka reste disponible avec `--input-format jsonl`.
 
 Les chemins des données, modèles et statuts SQLite sont configurables via `DATASET_PATH`, `ALERT_DB_PATH` et les constantes de `ml/pipeline.py`. Les paramètres du modèle sont configurables avec `CONTAMINATION` (0.01 par défaut, entre 0 exclu et 0.5 inclus), `N_ESTIMATORS` (200 arbres), `MAX_TRAINING_SAMPLES` (100000 lignes) et `TRAINING_CHUNK_SIZE` (100000 lignes par lot). Les niveaux d'alerte utilisent `WARNING_DEVIATION_THRESHOLD` (3) et `CRITICAL_DEVIATION_THRESHOLD` (5) ; le seuil critique doit être supérieur au seuil warning. Docker Compose transmet ces variables depuis l'environnement. La commande d'entraînement accepte `--max-samples` et `--chunk-size` pour remplacer les limites au lancement. `GET /api/model/config` expose les paramètres actifs et les métadonnées du modèle. Le résumé `GET /api/reports/summary` inclut `severity_thresholds` afin que les exports conservent les règles de classement appliquées.
 

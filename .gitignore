@@ -14,6 +14,11 @@ venv/
 # Data
 data/raw/*
 data/processed/*
+data/predictions/*
+data/ingestion/inbox/*
+!data/ingestion/inbox/.gitkeep
+data/ingested/*
+data/alerts.db
 !data/raw/.gitkeep
 !data/processed/.gitkeep
 

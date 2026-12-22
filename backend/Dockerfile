@@ -1,8 +1,8 @@
-﻿FROM python:3.11-slim
+FROM python:3.11-slim
 
 WORKDIR /app
 COPY backend/requirements.txt ./requirements.txt
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --default-timeout=180 --retries 5 -r requirements.txt
 COPY backend ./backend
 
 ENV PYTHONUNBUFFERED=1

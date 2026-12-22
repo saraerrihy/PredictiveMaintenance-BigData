@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import types
 import unittest
 from unittest.mock import patch, Mock
 from pathlib import Path
@@ -14,7 +15,18 @@ from fastapi.testclient import TestClient
 from backend.api.main import _connect_alert_db, _read_alert_statuses, _severity_for_deviation, _sort_alerts, _timestamp_quality, app, report_summary
 from backend.ingestion.archive import _iter_lines_reverse, load_recent_events
 from backend.ml.pipeline import feature_frame, load_recent_data, train_from_csv
-from backend.processing.spark_etl import _check_java_runtime, _java_executable, _parse_java_major_version, process_telemetry
+from backend.ml.spark_mllib import train_spark_mllib
+from backend.processing.spark_etl import (
+    _check_java_runtime,
+    _create_spark_session,
+    _gold_daily_metrics_query,
+    _java_executable,
+    _parse_java_major_version,
+    _summarize_quality_checks,
+    _write_bronze_idempotently,
+    _write_delta_layers,
+    process_telemetry,
+)
 
 
 class ModelConfigTests(unittest.TestCase):
@@ -150,9 +162,248 @@ class ModelConfigTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             process_telemetry("missing.csv", "unused", "csv")
 
+    def test_spark_session_enables_delta_extensions_and_catalog(self):
+        builder = Mock()
+        builder.appName.return_value = builder
+        builder.master.return_value = builder
+        builder.config.return_value = builder
+        expected_session = object()
+        configured_builder = Mock()
+        configured_builder.getOrCreate.return_value = expected_session
+        configure_delta = Mock(return_value=configured_builder)
+        delta_module = types.ModuleType("delta")
+        delta_module.configure_spark_with_delta_pip = configure_delta
+        pyspark_sql_module = types.ModuleType("pyspark.sql")
+        pyspark_sql_module.SparkSession = types.SimpleNamespace(builder=builder)
+
+        with patch.dict(sys.modules, {"delta": delta_module, "pyspark.sql": pyspark_sql_module}):
+            session = _create_spark_session()
+
+        self.assertIs(session, expected_session)
+        builder.config.assert_any_call(
+            "spark.sql.extensions",
+            "io.delta.sql.DeltaSparkSessionExtension",
+        )
+        builder.config.assert_any_call(
+            "spark.sql.catalog.spark_catalog",
+            "org.apache.spark.sql.delta.catalog.DeltaCatalog",
+        )
+        builder.config.assert_any_call(
+            "spark.jars.repositories",
+            "https://repo.maven.apache.org/maven2",
+        )
+        configure_delta.assert_called_once_with(builder)
+
+    def test_quality_summary_marks_failed_expectations(self):
+        validation = Mock(success=False, result={"element_count": 10, "unexpected_count": 1})
+
+        result = _summarize_quality_checks([("silver_timestamp_not_null", validation)])
+
+        self.assertFalse(result["success"])
+        self.assertEqual(
+            result["expectations"],
+            [{
+                "name": "silver_timestamp_not_null",
+                "success": False,
+                "element_count": 10,
+                "unexpected_count": 1,
+            }],
+        )
+
+    def test_gold_metrics_are_aggregated_with_quoted_spark_sql(self):
+        query = _gold_daily_metrics_query(["TP2", "sensor value"])
+
+        self.assertIn("COUNT(1) AS `record_count`", query)
+        self.assertIn("AVG(`TP2`) AS `TP2_mean`", query)
+        self.assertIn("STDDEV(`sensor value`) AS `sensor value_stddev`", query)
+        self.assertIn("GROUP BY `event_date`", query)
+
+    def test_delta_layers_publish_silver_and_gold_only_after_quality_passes(self):
+        class FakeWriter:
+            def __init__(self, path_name, writes):
+                self.path_name = path_name
+                self.writes = writes
+
+            def format(self, _format):
+                return self
+
+            def mode(self, _mode):
+                return self
+
+            def partitionBy(self, _column):
+                return self
+
+            def save(self, _path):
+                self.writes.append(self.path_name)
+
+        class FakeFrame:
+            def __init__(self, path_name, writes):
+                self.write = FakeWriter(path_name, writes)
+
+        writes = []
+        bronze = FakeFrame("bronze", writes)
+        silver = FakeFrame("silver", writes)
+        gold = FakeFrame("gold", writes)
+
+        def validate(_silver, _gold):
+            self.assertEqual(writes, ["bronze"])
+            return {"success": False, "expectations": [{"name": "check", "success": False}]}
+
+        with (
+            patch(
+                "backend.processing.spark_etl._write_bronze_idempotently",
+                side_effect=lambda _frame, _path: writes.append("bronze"),
+            ),
+            patch(
+                "backend.processing.spark_etl._validate_with_great_expectations",
+                side_effect=validate,
+            ),
+        ):
+            result = _write_delta_layers(bronze, silver, gold, "bronze", "silver", "gold")
+
+        self.assertFalse(result["success"])
+        self.assertEqual(writes, ["bronze"])
+
+    def test_delta_layers_publish_silver_and_gold_after_quality_passes(self):
+        writes = []
+        bronze = self._fake_delta_frame("bronze", writes)
+        silver = self._fake_delta_frame("silver", writes)
+        gold = self._fake_delta_frame("gold", writes)
+
+        def validate(_silver, _gold):
+            self.assertEqual(writes, ["bronze"])
+            return {"success": True, "expectations": []}
+
+        with (
+            patch(
+                "backend.processing.spark_etl._write_bronze_idempotently",
+                side_effect=lambda _frame, _path: writes.append("bronze"),
+            ),
+            patch(
+                "backend.processing.spark_etl._validate_with_great_expectations",
+                side_effect=validate,
+            ),
+        ):
+            result = _write_delta_layers(bronze, silver, gold, "bronze", "silver", "gold")
+
+        self.assertTrue(result["success"])
+        self.assertEqual(writes, ["bronze", "silver", "gold"])
+
+    @staticmethod
+    def _fake_delta_frame(path_name, writes):
+        class FakeWriter:
+            def format(self, _format):
+                return self
+
+            def mode(self, _mode):
+                return self
+
+            def partitionBy(self, _column):
+                return self
+
+            def save(self, _path):
+                writes.append(path_name)
+
+        class FakeFrame:
+            write = FakeWriter()
+
+        return FakeFrame()
+
+    def test_existing_bronze_uses_insert_only_merge_by_event_id(self):
+        calls = []
+
+        class FakeMerge:
+            def alias(self, name):
+                calls.append(("alias", name))
+                return self
+
+            def merge(self, _source, condition):
+                calls.append(("merge", condition))
+                return self
+
+            def whenNotMatchedInsertAll(self):
+                calls.append(("insert_only",))
+                return self
+
+            def execute(self):
+                calls.append(("execute",))
+
+        class FakeDeltaTable:
+            @staticmethod
+            def isDeltaTable(_spark, _path):
+                return True
+
+            @staticmethod
+            def forPath(_spark, _path):
+                return FakeMerge()
+
+        class FakeReader:
+            def format(self, _format):
+                return self
+
+            def load(self, _path):
+                return Mock(columns=["event_id"])
+
+        class FakeFrame:
+            sparkSession = Mock(read=FakeReader())
+            write = Mock()
+
+            def dropDuplicates(self, columns):
+                self.deduplicated_by = columns
+                return self
+
+            def alias(self, _name):
+                return self
+
+        delta_module = types.ModuleType("delta")
+        delta_module.__path__ = []
+        delta_tables_module = types.ModuleType("delta.tables")
+        delta_tables_module.DeltaTable = FakeDeltaTable
+
+        with patch.dict(sys.modules, {"delta": delta_module, "delta.tables": delta_tables_module}):
+            bronze = FakeFrame()
+            _write_bronze_idempotently(bronze, "bronze")
+
+        self.assertEqual(bronze.deduplicated_by, ["event_id"])
+        self.assertIn(("merge", "target.event_id = source.event_id"), calls)
+        self.assertIn(("insert_only",), calls)
+        self.assertIn(("execute",), calls)
+        bronze.write.format.assert_not_called()
+
+    def test_existing_bronze_without_event_id_fails_without_overwrite(self):
+        class FakeDeltaTable:
+            @staticmethod
+            def isDeltaTable(_spark, _path):
+                return True
+
+        class FakeReader:
+            def format(self, _format):
+                return self
+
+            def load(self, _path):
+                return Mock(columns=["timestamp", "TP2"])
+
+        class FakeFrame:
+            sparkSession = Mock(read=FakeReader())
+            write = Mock()
+
+            def dropDuplicates(self, _columns):
+                return self
+
+        delta_module = types.ModuleType("delta")
+        delta_module.__path__ = []
+        delta_tables_module = types.ModuleType("delta.tables")
+        delta_tables_module.DeltaTable = FakeDeltaTable
+
+        with patch.dict(sys.modules, {"delta": delta_module, "delta.tables": delta_tables_module}):
+            with self.assertRaisesRegex(ValueError, "has no event_id"):
+                _write_bronze_idempotently(FakeFrame(), "bronze")
+
+
     def test_gps_metadata_is_excluded_from_model_features(self):
         frame = pd.DataFrame({
             "timestamp": ["2022-01-01 00:00:00"],
+            "event_id": ["sample-event"],
             "TP2": [1.0],
             "gpsLong": [-8.6],
             "gpsLat": [41.2],
@@ -164,6 +415,7 @@ class ModelConfigTests(unittest.TestCase):
 
         self.assertIn("TP2", features.columns)
         self.assertIn("gpsSpeed", features.columns)
+        self.assertNotIn("event_id", features.columns)
         self.assertNotIn("gpsLong", features.columns)
         self.assertNotIn("gpsLat", features.columns)
         self.assertNotIn("gpsQuality", features.columns)
@@ -176,6 +428,14 @@ class ModelConfigTests(unittest.TestCase):
             train_from_csv(missing_file, chunk_size=0)
         with self.assertRaises(FileNotFoundError):
             train_from_csv(missing_file)
+
+    def test_spark_mllib_training_rejects_invalid_model_settings(self):
+        with self.assertRaisesRegex(ValueError, "k must be at least 2"):
+            train_spark_mllib("missing-silver", k=1)
+        with self.assertRaisesRegex(ValueError, "validation_fraction"):
+            train_spark_mllib("missing-silver", validation_fraction=0.5)
+        with self.assertRaisesRegex(ValueError, "anomaly_quantile"):
+            train_spark_mllib("missing-silver", anomaly_quantile=1.0)
 
     def test_severity_threshold_boundaries(self):
         self.assertEqual(_severity_for_deviation(2.99), "info")
@@ -230,6 +490,31 @@ class ModelConfigTests(unittest.TestCase):
         self.assertEqual(payload["max_training_samples"], 100_000)
         self.assertEqual(payload["training_chunk_size"], 100_000)
         self.assertLess(payload["warning_deviation_threshold"], payload["critical_deviation_threshold"])
+
+    def test_prometheus_endpoint_exposes_http_and_process_metrics(self):
+        client = TestClient(app)
+        self.assertEqual(client.get("/api/health").status_code, 200)
+
+        response = client.get("/metrics")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("http_requests_total", response.text)
+        self.assertIn("http_request_duration_seconds_bucket", response.text)
+        self.assertIn("pm_kafka_archived_events", response.text)
+        self.assertIn("pm_gold_available", response.text)
+        self.assertIn("pm_quality_passed", response.text)
+        self.assertIn("pm_spark_mllib_available", response.text)
+        if sys.platform != "win32":
+            self.assertIn("process_resident_memory_bytes", response.text)
+
+    @patch("backend.api.main.SPARK_MLLIB_METADATA_PATH")
+    def test_spark_mllib_status_reports_missing_model_explicitly(self, metadata_path):
+        metadata_path.is_file.return_value = False
+
+        response = TestClient(app).get("/api/model/spark-mllib")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"available": False, "metadata": None})
 
     def test_non_finite_severity_threshold_is_rejected(self):
         environment = os.environ.copy()

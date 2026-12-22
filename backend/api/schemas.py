@@ -1,4 +1,4 @@
-﻿from typing import Any, Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -135,3 +135,38 @@ class AlertHistoryItem(BaseModel):
 class AlertHistoryResponse(BaseModel):
     alert_id: str
     items: list[AlertHistoryItem]
+
+
+class QualityReportResponse(BaseModel):
+    available: bool
+    report: dict[str, Any] | None = None
+
+
+class GoldLayerStatus(BaseModel):
+    name: str
+    available: bool
+    version: int | None = None
+    active_files: int = 0
+    total_bytes: int = 0
+    last_modified: str | None = None
+    row_count: int = 0
+
+
+class GoldAnalyticsResponse(BaseModel):
+    available: bool
+    processed_dir: str
+    layers: list[GoldLayerStatus]
+    daily_metrics: list[dict[str, Any]] = Field(default_factory=list)
+    hourly_metrics: list[dict[str, Any]] = Field(default_factory=list)
+    sensor_summary: list[dict[str, Any]] = Field(default_factory=list)
+    duty_cycle: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class SparkMllibPredictionsResponse(BaseModel):
+    available: bool
+    metadata: dict[str, Any] | None = None
+    total: int = 0
+    anomaly_count: int = 0
+    offset: int = 0
+    limit: int = 50
+    items: list[dict[str, Any]] = Field(default_factory=list)

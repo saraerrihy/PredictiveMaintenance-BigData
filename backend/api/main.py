@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from decimal import Decimal
 import json
 from functools import lru_cache
 import hashlib
@@ -7,19 +8,66 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import time
 
 import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 
-from backend.api.schemas import AlertBulkStatusResponse, AlertBulkStatusUpdate, AlertHistoryResponse, AlertStatusResponse, AlertStatusUpdate, DashboardResponse, HealthResponse, IngestionStatusResponse, ModelConfigResponse
+from backend.api.schemas import (
+    AlertBulkStatusResponse,
+    AlertBulkStatusUpdate,
+    AlertHistoryResponse,
+    AlertStatusResponse,
+    AlertStatusUpdate,
+    DashboardResponse,
+    GoldAnalyticsResponse,
+    HealthResponse,
+    IngestionStatusResponse,
+    ModelConfigResponse,
+    QualityReportResponse,
+    SparkMllibPredictionsResponse,
+)
 from backend.ingestion.archive import load_recent_events
 from backend.ml.pipeline import CONTAMINATION, CRITICAL_DEVIATION_THRESHOLD, MAX_TRAINING_SAMPLES, N_ESTIMATORS, TRAINING_CHUNK_SIZE, WARNING_DEVIATION_THRESHOLD, DEFAULT_DATA, METADATA_PATH, MODEL_PATH, TIMESTAMP, load_recent_data, score_data
+from backend.processing.delta_reader import delta_table_metadata, read_delta_table
 from backend.telemetry import NON_SENSOR_COLUMNS
 
 
 app = FastAPI(title="Predictive Maintenance API", version="1.0.0")
+HTTP_REQUESTS = Counter(
+    "http_requests_total",
+    "Total HTTP requests handled by the API.",
+    ("method", "status"),
+)
+HTTP_REQUEST_DURATION = Histogram(
+    "http_request_duration_seconds",
+    "HTTP request duration in seconds.",
+    ("method",),
+)
+PM_KAFKA_ARCHIVED_EVENTS = Gauge(
+    "pm_kafka_archived_events",
+    "Number of normalized Kafka events archived on disk.",
+)
+PM_KAFKA_DEAD_LETTER_EVENTS = Gauge(
+    "pm_kafka_dead_letter_events",
+    "Number of invalid Kafka events routed to dead-letter storage.",
+)
+PM_GOLD_AVAILABLE = Gauge(
+    "pm_gold_available",
+    "Whether the Gold Delta Lake daily metrics table is available (1 or 0).",
+)
+PM_QUALITY_PASSED = Gauge(
+    "pm_quality_passed",
+    "Whether the latest Great Expectations quality report passed (1 or 0).",
+)
+PM_SPARK_MLLIB_AVAILABLE = Gauge(
+    "pm_spark_mllib_available",
+    "Whether trained Spark MLlib model metadata is available (1 or 0).",
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://localhost:3000"],
@@ -28,8 +76,70 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def collect_http_metrics(request, call_next):
+    if request.url.path == "/metrics":
+        return await call_next(request)
+
+    started = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        HTTP_REQUESTS.labels(request.method, "500").inc()
+        HTTP_REQUEST_DURATION.labels(request.method).observe(time.perf_counter() - started)
+        raise
+
+    HTTP_REQUESTS.labels(request.method, str(response.status_code)).inc()
+    HTTP_REQUEST_DURATION.labels(request.method).observe(time.perf_counter() - started)
+    return response
+
+
+def _refresh_platform_gauges() -> None:
+    try:
+        status = ingestion_status()
+        PM_KAFKA_ARCHIVED_EVENTS.set(status["archived_events"])
+        PM_KAFKA_DEAD_LETTER_EVENTS.set(status["dead_letter_events"])
+    except OSError:
+        pass
+    gold_path = PROCESSED_DATA_DIR / "gold" / "_delta_log"
+    PM_GOLD_AVAILABLE.set(1.0 if gold_path.is_dir() else 0.0)
+    PM_SPARK_MLLIB_AVAILABLE.set(1.0 if SPARK_MLLIB_METADATA_PATH.is_file() else 0.0)
+    quality_path = PROCESSED_DATA_DIR / "quality.json"
+    if quality_path.is_file():
+        try:
+            report = json.loads(quality_path.read_text(encoding="utf-8"))
+            passed = bool((report.get("great_expectations") or {}).get("success", False))
+            PM_QUALITY_PASSED.set(1.0 if passed else 0.0)
+        except (OSError, json.JSONDecodeError):
+            PM_QUALITY_PASSED.set(0.0)
+    else:
+        PM_QUALITY_PASSED.set(0.0)
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics() -> Response:
+    _refresh_platform_gauges()
+    return Response(
+        content=generate_latest(),
+        media_type=CONTENT_TYPE_LATEST.split(";", 1)[0],
+    )
+
+
 ALERT_DB_PATH = Path(os.getenv("ALERT_DB_PATH", str(Path(__file__).resolve().parents[2] / "state" / "alerts.sqlite3")))
 INGESTION_DIR = Path(os.getenv("KAFKA_OUTPUT_DIR", str(DEFAULT_DATA.parents[1] / "ingested")))
+PROCESSED_DATA_DIR = Path(os.getenv("PROCESSED_DATA_PATH", str(DEFAULT_DATA.parents[1] / "processed")))
+SPARK_MLLIB_METADATA_PATH = Path(
+    os.getenv(
+        "SPARK_MLLIB_METADATA_PATH",
+        str(Path(__file__).resolve().parents[2] / "models" / "spark_mllib" / "metadata.json"),
+    )
+)
+SPARK_MLLIB_PREDICTIONS_PATH = Path(
+    os.getenv(
+        "SPARK_MLLIB_PREDICTIONS_PATH",
+        str(DEFAULT_DATA.parents[1] / "predictions" / "spark_mllib"),
+    )
+)
 
 def dataset_path() -> Path:
     return Path(os.getenv("DATASET_PATH", str(DEFAULT_DATA)))
@@ -357,6 +467,147 @@ def model_config() -> dict:
         "warning_deviation_threshold": WARNING_DEVIATION_THRESHOLD,
         "critical_deviation_threshold": CRITICAL_DEVIATION_THRESHOLD,
         "metadata": info,
+    }
+
+
+def _sanitize_records(frame: pd.DataFrame) -> list[dict]:
+    records: list[dict] = []
+    for raw_row in frame.to_dict(orient="records"):
+        clean: dict = {}
+        for key, value in raw_row.items():
+            if value is None or (isinstance(value, float) and not math.isfinite(value)):
+                clean[key] = None
+            elif pd.isna(value):
+                clean[key] = None
+            elif isinstance(value, (pd.Timestamp, datetime)):
+                clean[key] = value.isoformat()
+            elif hasattr(value, "isoformat") and type(value).__name__ == "date":
+                clean[key] = value.isoformat()
+            elif isinstance(value, Decimal):
+                num = float(value)
+                clean[key] = num if math.isfinite(num) else None
+            elif isinstance(value, np.generic):
+                scalar = value.item()
+                clean[key] = None if isinstance(scalar, float) and not math.isfinite(scalar) else scalar
+            else:
+                clean[key] = value
+        records.append(clean)
+    return records
+
+
+@app.get("/api/model/spark-mllib")
+def spark_mllib_model_status() -> dict:
+    if not SPARK_MLLIB_METADATA_PATH.is_file():
+        return {"available": False, "metadata": None}
+    try:
+        metadata = json.loads(SPARK_MLLIB_METADATA_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=503, detail="Spark MLlib model metadata is unreadable.") from exc
+    return {"available": True, "metadata": metadata}
+
+
+@app.get("/api/model/spark-mllib/predictions", response_model=SparkMllibPredictionsResponse)
+def spark_mllib_predictions(
+    only_anomalies: bool = Query(default=False),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=500),
+) -> dict:
+    """Serve scored anomaly records generated by the Spark MLlib KMeans Delta table."""
+    metadata = None
+    if SPARK_MLLIB_METADATA_PATH.is_file():
+        try:
+            metadata = json.loads(SPARK_MLLIB_METADATA_PATH.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            metadata = None
+    if not (SPARK_MLLIB_PREDICTIONS_PATH / "_delta_log").is_dir():
+        return {
+            "available": False,
+            "metadata": metadata,
+            "total": 0,
+            "anomaly_count": 0,
+            "offset": offset,
+            "limit": limit,
+            "items": [],
+        }
+    try:
+        frame = read_delta_table(SPARK_MLLIB_PREDICTIONS_PATH, sort_by="anomaly_score", ascending=False)
+    except (FileNotFoundError, OSError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail=f"Impossible de lire les scores Spark MLlib : {exc}") from exc
+
+    anomaly_count = int((frame["anomaly"] == 1).sum()) if "anomaly" in frame.columns else 0
+    if only_anomalies and "anomaly" in frame.columns:
+        frame = frame[frame["anomaly"] == 1]
+    total = len(frame)
+    page = frame.iloc[offset : offset + limit]
+    return {
+        "available": True,
+        "metadata": metadata,
+        "total": total,
+        "anomaly_count": anomaly_count,
+        "offset": offset,
+        "limit": limit,
+        "items": _sanitize_records(page),
+    }
+
+
+@app.get("/api/analytics/quality", response_model=QualityReportResponse)
+def analytics_quality() -> dict:
+    """Return the latest Great Expectations and Spark ETL quality report."""
+    quality_path = PROCESSED_DATA_DIR / "quality.json"
+    if not quality_path.is_file():
+        return {"available": False, "report": None}
+    try:
+        report = json.loads(quality_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=503, detail="Le rapport qualité Great Expectations est illisible.") from exc
+    return {"available": True, "report": report}
+
+
+@app.get("/api/analytics/gold", response_model=GoldAnalyticsResponse)
+def analytics_gold(
+    daily_limit: int = Query(default=90, ge=1, le=1000),
+    hourly_limit: int = Query(default=168, ge=1, le=1000),
+) -> dict:
+    """Serve Gold Delta Lake analytical tables computed via Spark SQL without starting a JVM."""
+    layer_specs = [
+        ("gold", PROCESSED_DATA_DIR / "gold", "event_date", False, daily_limit),
+        ("gold_hourly", PROCESSED_DATA_DIR / "gold_hourly", ["event_date", "event_hour"], False, hourly_limit),
+        ("gold_sensor_summary", PROCESSED_DATA_DIR / "gold_sensor_summary", "sensor_name", True, 200),
+        ("gold_duty_cycle", PROCESSED_DATA_DIR / "gold_duty_cycle", "event_date", False, daily_limit),
+    ]
+    statuses: list[dict] = []
+    data: dict[str, list[dict]] = {}
+    for name, table_path, sort_by, ascending, max_rows in layer_specs:
+        if not (table_path / "_delta_log").is_dir():
+            statuses.append({"name": name, "available": False, "row_count": 0})
+            data[name] = []
+            continue
+        try:
+            meta = delta_table_metadata(table_path)
+            frame = read_delta_table(table_path, sort_by=sort_by, ascending=ascending, max_rows=max_rows)
+            records = _sanitize_records(frame)
+            statuses.append({
+                "name": name,
+                "available": True,
+                "version": meta["version"],
+                "active_files": meta["active_files"],
+                "total_bytes": meta["total_bytes"],
+                "last_modified": meta["last_modified"],
+                "row_count": len(records),
+            })
+            data[name] = records
+        except (FileNotFoundError, OSError, ValueError):
+            statuses.append({"name": name, "available": False, "row_count": 0})
+            data[name] = []
+
+    return {
+        "available": any(item["available"] for item in statuses),
+        "processed_dir": str(PROCESSED_DATA_DIR),
+        "layers": statuses,
+        "daily_metrics": data["gold"],
+        "hourly_metrics": data["gold_hourly"],
+        "sensor_summary": data["gold_sensor_summary"],
+        "duty_cycle": data["gold_duty_cycle"],
     }
 
 

@@ -10,6 +10,7 @@ const seriesColors = ['#3895ff', '#ff9d43', '#39d99a']
 const navItems = [
   { id: 'overview', label: 'Vue générale', icon: 'overview' },
   { id: 'analytics', label: 'Analyses', icon: 'analytics' },
+  { id: 'lakehouse', label: 'Lakehouse', icon: 'database' },
   { id: 'alerts', label: 'Alertes', icon: 'alerts' },
   { id: 'reports', label: 'Rapports', icon: 'reports' },
   { id: 'settings', label: 'Paramètres', icon: 'settings' },
@@ -53,8 +54,144 @@ function Icon({ name, size = 18 }) {
     clock: <><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>,
     factory: <><path d="M3 21V10l6 3V9l6 4V6l6 3v12z"/><path d="M7 17h2m3 0h2m3 0h2M6 6h3V3H6z"/></>,
     download: <><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5M12 15V3"/></>,
+    database: <><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3"/></>,
   }
   return <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" {...common}>{shapes[name] || shapes.overview}</svg>
+}
+
+function fmtNum(value, digits = 2) {
+  if (value == null || !Number.isFinite(Number(value))) return '—'
+  return Number(value).toLocaleString('fr-FR', { maximumFractionDigits: digits })
+}
+
+function LakehouseView({ gold, quality, predictions, loading, error, onlyAnomalies, onToggleAnomalies, onRefresh }) {
+  const gx = quality?.report?.great_expectations
+  const layers = gold?.layers || []
+  const daily = [...(gold?.daily_metrics || [])].reverse()
+  const sensors = gold?.sensor_summary || []
+  const predItems = predictions?.items || []
+  const meta = predictions?.metadata
+
+  return <div className="page-stack">
+    <section className="panel settings-card">
+      <PanelHeading
+        eyebrow="DELTA LAKE & SPARK SQL"
+        title="Couches analytiques Gold"
+        action={<button className="button-secondary" onClick={onRefresh}>{loading ? 'Chargement…' : 'Actualiser'}</button>}
+      />
+      {error && <p className="model-disclaimer">{error}</p>}
+      <div className="model-metadata">
+        {layers.map((layer) => (
+          <div key={layer.name}>
+            <span>{layer.name}</span>
+            <strong>{layer.available ? `v${layer.version ?? 0} · ${number.format(layer.row_count)} lignes` : 'Non générée'}</strong>
+          </div>
+        ))}
+      </div>
+      {!gold?.available && <p className="model-disclaimer">Aucune table Gold Delta n’a encore été détectée. Exécutez l’ETL Spark (ou le DAG Airflow) pour générer Bronze, Silver et Gold.</p>}
+    </section>
+
+    {daily.length > 0 && <section className="panel trend-panel">
+      <PanelHeading eyebrow="VOLUME JOURNALIER" title="Événements agrégés dans Gold" action={<span className="panel-meta">{number.format(daily.length)} jour(s)</span>}/>
+      <div style={{ width: '100%', height: 220 }}>
+        <ResponsiveContainer>
+          <AreaChart data={daily}>
+            <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.16)"/>
+            <XAxis dataKey="event_date" tick={{ fill: '#94a3b8', fontSize: 11 }}/>
+            <YAxis tick={{ fill: '#94a3b8', fontSize: 11 }}/>
+            <Tooltip />
+            <Area type="monotone" dataKey="record_count" name="Mesures" stroke="#3895ff" fill="rgba(56,149,255,0.22)" />
+          </AreaChart>
+        </ResponsiveContainer>
+      </div>
+    </section>}
+
+    <section className="panel settings-card">
+      <PanelHeading
+        eyebrow="GREAT EXPECTATIONS"
+        title="Qualité des données ETL"
+        action={<span className={`status-pill ${quality?.available ? (gx?.success ? 'status-acknowledged' : 'status-new') : 'status-new'}`}>{quality?.available ? (gx?.success ? 'Validée' : 'Échec') : 'En attente'}</span>}
+      />
+      {!quality?.available ? <p className="model-disclaimer">Aucun rapport quality.json trouvé. Lancez l’ETL Spark pour exécuter les attentes Great Expectations.</p> : <>
+        <div className="model-metadata">
+          <div><span>Source</span><strong>{quality.report?.source || '—'}</strong></div>
+          <div><span>Lignes valides</span><strong>{number.format(quality.report?.valid_rows || 0)}</strong></div>
+          <div><span>Timestamps invalides</span><strong>{number.format(quality.report?.invalid_timestamp_rows || 0)}</strong></div>
+          <div><span>Doublons retirés</span><strong>{number.format(quality.report?.duplicate_rows_removed || 0)}</strong></div>
+        </div>
+        <div className="table-scroll">
+          <table className="data-table">
+            <thead><tr><th>Attente</th><th>Statut</th><th>Lignes</th><th>Anomalies</th></tr></thead>
+            <tbody>
+              {(gx?.expectations || []).map((check) => (
+                <tr key={check.name}>
+                  <td>{check.name}</td>
+                  <td><span className={`status-pill ${check.success ? 'status-acknowledged' : 'status-new'}`}>{check.success ? 'OK' : 'Échec'}</span></td>
+                  <td>{check.element_count != null ? number.format(check.element_count) : '—'}</td>
+                  <td>{check.unexpected_count != null ? number.format(check.unexpected_count) : '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </>}
+    </section>
+
+    {sensors.length > 0 && <section className="panel settings-card">
+      <PanelHeading eyebrow="PROFIL STATISTIQUE SPARK SQL" title="Synthèse par capteur (Gold)"/>
+      <div className="table-scroll">
+        <table className="data-table">
+          <thead><tr><th>Capteur</th><th>Valides</th><th>Manquants</th><th>Moyenne</th><th>P50</th><th>P95</th><th>P99</th><th>Min / Max</th></tr></thead>
+          <tbody>
+            {sensors.map((row) => (
+              <tr key={row.sensor_name}>
+                <td><strong>{String(row.sensor_name || '').replaceAll('_', ' ')}</strong></td>
+                <td>{number.format(row.valid_count || 0)}</td>
+                <td>{percent.format(Number(row.null_rate || 0))}</td>
+                <td>{fmtNum(row.mean_value)}</td>
+                <td>{fmtNum(row.p50_value)}</td>
+                <td>{fmtNum(row.p95_value)}</td>
+                <td>{fmtNum(row.p99_value)}</td>
+                <td>{fmtNum(row.min_value)} / {fmtNum(row.max_value)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>}
+
+    <section className="panel settings-card">
+      <PanelHeading
+        eyebrow="SPARK MLLIB + MLFLOW"
+        title="Scores d’anomalie KMeans"
+        action={<button className={`refresh-toggle ${onlyAnomalies ? 'enabled' : ''}`} onClick={onToggleAnomalies}>{onlyAnomalies ? 'Anomalies seules' : 'Toutes les lignes'}</button>}
+      />
+      {!predictions?.available ? <p className="model-disclaimer">Aucune prédiction Spark MLlib disponible. Lancez le module Spark MLlib (via Airflow ou CLI) pour générer la table Delta de scores.</p> : <>
+        <div className="model-metadata">
+          <div><span>Clusters (k)</span><strong>{meta?.k ?? '—'}</strong></div>
+          <div><span>Seuil distance</span><strong>{fmtNum(meta?.anomaly_score_threshold, 4)}</strong></div>
+          <div><span>Anomalies scorées</span><strong>{number.format(predictions.anomaly_count || 0)}</strong></div>
+          <div><span>Taux validation</span><strong>{meta?.validation_anomaly_rate != null ? percent.format(meta.validation_anomaly_rate) : '—'}</strong></div>
+        </div>
+        <p className="model-disclaimer">Score basé sur la distance aux centroïdes KMeans (non supervisé) — ne représente pas une probabilité de panne future.</p>
+        <div className="table-scroll">
+          <table className="data-table">
+            <thead><tr><th>Horodatage</th><th>Cluster</th><th>Score distance</th><th>Statut</th></tr></thead>
+            <tbody>
+              {predItems.map((row, idx) => (
+                <tr key={row.event_id || idx}>
+                  <td>{row.timestamp ? new Date(row.timestamp).toLocaleString('fr-FR') : '—'}</td>
+                  <td>{row.cluster ?? '—'}</td>
+                  <td>{fmtNum(row.anomaly_score, 4)}</td>
+                  <td><span className={`status-pill ${row.anomaly === 1 ? 'status-new' : 'status-acknowledged'}`}>{row.anomaly === 1 ? 'Atypique' : 'Normal'}</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </>}
+    </section>
+  </div>
 }
 
 function PanelHeading({ eyebrow, title, action }) {
@@ -207,6 +344,15 @@ function App() {
   const [ingestionStatus, setIngestionStatus] = useState(null)
   const [modelConfig, setModelConfig] = useState(null)
   const [modelConfigError, setModelConfigError] = useState('')
+  const [sparkMllibStatus, setSparkMllibStatus] = useState(null)
+  const [sparkMllibError, setSparkMllibError] = useState('')
+  const [goldData, setGoldData] = useState(null)
+  const [qualityData, setQualityData] = useState(null)
+  const [mllibPredictions, setMllibPredictions] = useState(null)
+  const [mllibOnlyAnomalies, setMllibOnlyAnomalies] = useState(true)
+  const [lakehouseLoading, setLakehouseLoading] = useState(false)
+  const [lakehouseError, setLakehouseError] = useState('')
+  const [lakehouseRefresh, setLakehouseRefresh] = useState(0)
   const [ingestionLoading, setIngestionLoading] = useState(false)
   const [ingestionError, setIngestionError] = useState('')
   const [ingestionRefresh, setIngestionRefresh] = useState(0)
@@ -305,6 +451,7 @@ function App() {
     setIngestionLoading(true)
     setIngestionError('')
     setModelConfigError('')
+    setSparkMllibError('')
     fetch('/api/model/config', { cache: 'no-store', signal: controller.signal })
       .then(async (response) => {
         const body = await readApiJson(response)
@@ -312,6 +459,13 @@ function App() {
         setModelConfig(body)
       })
       .catch((cause) => { if (cause.name !== 'AbortError') setModelConfigError(cause.message) })
+    fetch('/api/model/spark-mllib', { cache: 'no-store', signal: controller.signal })
+      .then(async (response) => {
+        const body = await readApiJson(response)
+        if (!response.ok) throw new Error(body.detail || 'Statut du modèle Spark MLlib indisponible.')
+        setSparkMllibStatus(body)
+      })
+      .catch((cause) => { if (cause.name !== 'AbortError') setSparkMllibError(cause.message) })
     fetch('/api/ingestion/status', { cache: 'no-store', signal: controller.signal })
       .then(async (response) => {
         const body = await readApiJson(response)
@@ -322,6 +476,26 @@ function App() {
       .finally(() => { if (!controller.signal.aborted) setIngestionLoading(false) })
     return () => controller.abort()
   }, [activeView, ingestionRefresh])
+
+  useEffect(() => {
+    if (activeView !== 'lakehouse') return undefined
+    const controller = new AbortController()
+    setLakehouseLoading(true)
+    setLakehouseError('')
+    Promise.all([
+      fetch('/api/analytics/gold', { cache: 'no-store', signal: controller.signal }).then(readApiJson),
+      fetch('/api/analytics/quality', { cache: 'no-store', signal: controller.signal }).then(readApiJson),
+      fetch(`/api/model/spark-mllib/predictions?only_anomalies=${mllibOnlyAnomalies}&limit=25`, { cache: 'no-store', signal: controller.signal }).then(readApiJson),
+    ])
+      .then(([goldBody, qualityBody, predBody]) => {
+        setGoldData(goldBody)
+        setQualityData(qualityBody)
+        setMllibPredictions(predBody)
+      })
+      .catch((cause) => { if (cause.name !== 'AbortError') setLakehouseError(cause.message) })
+      .finally(() => { if (!controller.signal.aborted) setLakehouseLoading(false) })
+    return () => controller.abort()
+  }, [activeView, mllibOnlyAnomalies, lakehouseRefresh])
 
   useEffect(() => {
     if (activeView !== 'reports') return undefined
@@ -544,6 +718,7 @@ function App() {
         {activeView === 'reports' && <section className="report-grid"><article className="panel report-card"><div className="report-icon blue"><Icon name="reports" size={22}/></div><div className="section-kicker">EXPORT DE DONNÉES</div><h2>Rapport complet</h2><p>Résumé JSON avec période, qualité des capteurs, mesures et résultats d’anomalie.</p><div className="report-summary-values">{reportError ? <span className="report-error">{reportError}</span> : reportLoading ? <span>Chargement de la synthèse...</span> : reportSummary ? <><div><small>Indice observe</small><strong>{Math.round(reportSummary.health_score)}%</strong></div><div><small>Mesures analysées</small><strong>{number.format(reportSummary.rows_analyzed)}</strong></div><div><small>Anomalies</small><strong>{number.format(reportSummary.anomaly_count)} · {percent.format(reportSummary.anomaly_rate)}</strong></div><div><small>Priorites critiques / avertissements</small><strong>{number.format(reportSummary.severity_counts?.critical || 0)} / {number.format(reportSummary.severity_counts?.warning || 0)}</strong></div><div><small>À traiter</small><strong>{number.format(reportSummary.status_counts?.new || 0)}</strong></div><div><small>Période</small><strong>{reportSummary.period?.start ? new Date(reportSummary.period.start).toLocaleDateString('fr-FR') : '—'} – {reportSummary.period?.end ? new Date(reportSummary.period.end).toLocaleDateString('fr-FR') : '—'}</strong></div><div className="report-summary-top"><small>Capteurs les plus souvent atypiques</small><span>{reportSummary.top_sensors?.length ? reportSummary.top_sensors.map((item) => `${item.sensor.replaceAll('_', ' ')} (${item.anomaly_count})`).join(' | ') : 'Aucun capteur recurrent'}</span></div></> : <span>Synthèse indisponible.</span>}</div><button className="button-primary" onClick={exportReport}><Icon name="download" size={15}/> Télécharger le rapport JSON</button></article><article className="panel report-card"><div className="report-icon amber"><Icon name="anomaly" size={22}/></div><div className="section-kicker">MESURES ATYPIQUES</div><h2>Export des anomalies</h2><p>Fichier CSV filtré selon la recherche et le score minimum choisis dans la page Alertes.</p><button className="button-primary" onClick={exportAnomalies} disabled={!filteredAnomalies.length}><Icon name="download" size={15}/> Télécharger le CSV ({filteredAnomalies.length})</button></article></section>}
         {activeView === 'settings' && <section className="settings-grid"><article className="panel settings-card"><PanelHeading eyebrow="PRÉFÉRENCES D’AFFICHAGE" title="Configuration du dashboard"/><label className="setting-row"><span><strong>Periode d analyse</strong><small>Filtre les donnees avant le scoring.</small></span><select value={windowHours} onChange={(event) => setWindowHours(Number(event.target.value))}><option value={0}>Tout l echantillon</option><option value={1}>Derniere heure</option><option value={6}>6 dernieres heures</option><option value={24}>24 dernieres heures</option><option value={168}>7 derniers jours</option><option value={720}>30 derniers jours</option></select></label><label className="setting-row"><span><strong>Taille de l’échantillon</strong><small>Nombre de lignes récentes à charger pour l’analyse.</small></span><select value={limit} onChange={(event) => setLimit(Number(event.target.value))}><option value={10000}>10 000 lignes</option><option value={30000}>30 000 lignes</option><option value={60000}>60 000 lignes</option><option value={100000}>100 000 lignes</option></select></label><div className="setting-row"><span><strong>Capteurs du graphique</strong><small>{trendSensors.map((name) => name.replaceAll('_', ' ')).join(', ')}</small></span><button className="button-secondary" onClick={() => setSelectedSensorNames([])}>Reinitialiser</button></div><div className="setting-row"><span><strong>Actualisation automatique</strong><small>Recharge le tableau de bord toutes les {refreshSeconds} secondes.</small></span><button className={`refresh-toggle ${autoRefresh ? 'enabled' : ''}`} onClick={() => setAutoRefresh((value) => !value)}>{autoRefresh ? 'Activée' : 'Désactivée'}</button></div><div className="setting-row"><span><strong>Parametres par defaut</strong><small>Restaure la periode, l echantillon et les capteurs.</small></span><button className="button-secondary" onClick={() => { setLimit(30000); setWindowHours(0); setAutoRefresh(true); setSelectedSensorNames([]) }}>Restaurer</button></div></article><article className="panel settings-card"><PanelHeading eyebrow="MOTEUR D’ANALYSE" title="État du modèle"/><div className="model-info"><span className="model-status-icon"><Icon name="analytics" size={22}/></span><div><strong>Isolation Forest</strong><small>{data.model_info?.trained ? 'Modèle entraîné' : data.model_status}</small></div></div><div className="model-metadata"><div><span>Entraînement</span><strong>{data.model_info?.trained_at ? new Date(data.model_info.trained_at).toLocaleString('fr-FR') : 'Non disponible'}</strong></div><div><span>Lignes utilisées</span><strong>{data.model_info?.training_rows ? number.format(data.model_info.training_rows) : '—'}</strong></div><div><span>Capteurs / variables</span><strong>{data.model_info?.features?.length ? number.format(data.model_info.features.length) : '—'}</strong></div><div><span>Seuil d’anomalies</span><strong>{data.model_info?.contamination != null ? percent.format(data.model_info.contamination) : '—'}</strong></div></div><p className="model-disclaimer">La détection est non supervisée. Les alertes signalent des comportements atypiques et ne prédisent pas une panne future.</p><div className="setting-row"><span><strong>Fichier source</strong><small>{data.source}</small></span><span className="panel-meta">{number.format(data.rows_analyzed)} lignes</span></div></article><article className="panel settings-card"><PanelHeading eyebrow="PIPELINE KAFKA" title="Archives d ingestion" action={<span className={`status-pill ${ingestionStatus?.archive_available ? 'status-acknowledged' : 'status-new'}`}>{ingestionLoading ? 'Chargement...' : ingestionError ? 'Indisponible' : ingestionStatus?.archive_available ? 'Donnees recues' : 'En attente'}</span>}/>{ingestionError ? <p className="model-disclaimer">{ingestionError}</p> : <div className="model-metadata"><div><span>Evenements archives</span><strong>{number.format(ingestionStatus?.archived_events || 0)}</strong></div><div><span>Jours archives</span><strong>{number.format(ingestionStatus?.archive_files || 0)}</strong></div><div><span>Messages invalides</span><strong>{number.format(ingestionStatus?.dead_letter_events || 0)}</strong></div><div><span>Derniere ecriture</span><strong>{ingestionStatus?.latest_modified ? new Date(ingestionStatus.latest_modified).toLocaleString('fr-FR') : 'Aucune'}</strong></div></div>}<button className="button-secondary" onClick={() => setIngestionRefresh((value) => value + 1)}>Actualiser le statut</button></article></section>}
       </>}
+      {activeView === 'lakehouse' && <LakehouseView gold={goldData} quality={qualityData} predictions={mllibPredictions} loading={lakehouseLoading} error={lakehouseError} onlyAnomalies={mllibOnlyAnomalies} onToggleAnomalies={() => setMllibOnlyAnomalies((value) => !value)} onRefresh={() => setLakehouseRefresh((value) => value + 1)}/>}
       {activeView === 'settings' && <section className="panel settings-card" aria-live="polite"><PanelHeading eyebrow="CONFIGURATION DU MODELE" title="Parametres actifs" action={<button className="button-secondary" onClick={() => setIngestionRefresh((value) => value + 1)}>Actualiser</button>}/>{modelConfigError ? <p className="model-disclaimer">{modelConfigError}</p> : modelConfig ? <div className="model-metadata"><div><span>Seuil d’anomalies</span><strong>{percent.format(modelConfig.contamination)}</strong></div><div><span>Arbres Isolation Forest</span><strong>{number.format(modelConfig.n_estimators)}</strong></div><div><span>Limite d’entraînement</span><strong>{number.format(modelConfig.max_training_samples)} lignes</strong></div><div><span>Taille des lots d’entraînement</span><strong>{number.format(modelConfig.training_chunk_size)} lignes</strong></div><div><span>Avertissement à</span><strong>{modelConfig.warning_deviation_threshold}×</strong></div><div><span>Critique à</span><strong>{modelConfig.critical_deviation_threshold}×</strong></div><div><span>Modèle</span><strong>{modelConfig.trained ? 'Entraîné' : 'Temporaire'}</strong></div></div> : <p className="model-disclaimer">Chargement de la configuration du modèle…</p>}</section>}
       {['analytics', 'reports'].includes(activeView) && data?.timestamp_quality && <TimestampQualityCard quality={data.timestamp_quality}/>}<footer className="main-footer"><span>Predictive Maintenance <i>·</i> Surveillance des capteurs industriels</span><span>{lastUpdated ? `Dernière mise à jour ${lastUpdated.toLocaleTimeString('fr-FR')}` : 'En attente de données'}</span></footer>
       {selectedAnomaly && <AnomalyDetail row={selectedAnomaly} onClose={() => setSelectedAnomaly(null)} status={getAlertStatus(selectedAnomaly, alertStatuses)} onStatusChange={updateAlertStatus} history={alertHistory} historyLoading={historyLoading}/>}

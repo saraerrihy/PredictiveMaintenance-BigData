@@ -1,0 +1,358 @@
+name: predictive-maintenance
+
+x-airflow-common: &airflow-common
+  build:
+    context: .
+    dockerfile: airflow/Dockerfile
+  image: predictive-maintenance-airflow:local
+  environment:
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__DAGS_FOLDER: /opt/metropt/airflow/dags
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:?Set AIRFLOW_FERNET_KEY in .env}
+    AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "false"
+    GX_ANALYTICS_ENABLED: "false"
+    KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    KAFKA_TOPIC: metropt.telemetry.raw
+    KAFKA_OUTPUT_DIR: /opt/metropt/data/ingested
+    KAFKA_GROUP_ID: metropt-airflow-archive
+    KAFKA_INPUT_FORMAT: ${KAFKA_INPUT_FORMAT:-csv}
+    KAFKA_MAX_MESSAGES: ${KAFKA_MAX_MESSAGES:-0}
+    KAFKA_IDLE_TIMEOUT_SECONDS: ${KAFKA_IDLE_TIMEOUT_SECONDS:-5}
+    KAFKA_API_VERSION: ${KAFKA_API_VERSION:-3.3.2}
+    MLFLOW_TRACKING_URI: http://mlflow:5000
+    MLFLOW_EXPERIMENT_NAME: metropt-anomaly
+    SPARK_SQL_SHUFFLE_PARTITIONS: ${SPARK_SQL_SHUFFLE_PARTITIONS:-8}
+    SPARK_MLLIB_K: ${SPARK_MLLIB_K:-3}
+    SPARK_MLLIB_VALIDATION_FRACTION: ${SPARK_MLLIB_VALIDATION_FRACTION:-0.2}
+    SPARK_MLLIB_ANOMALY_QUANTILE: ${SPARK_MLLIB_ANOMALY_QUANTILE:-0.99}
+    SPARK_MLLIB_MODEL_PATH: /opt/metropt/models/spark_mllib/pipeline
+    SPARK_MLLIB_PREDICTIONS_PATH: /opt/metropt/data/predictions/spark_mllib
+    _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_ADMIN_USERNAME:-admin}
+    _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?Set AIRFLOW_ADMIN_PASSWORD in .env}
+    DATASET_PATH: /opt/metropt/data/raw/dataset_train.csv
+    PROCESSED_DATA_PATH: /opt/metropt/data/processed
+    SPARK_INPUT_FORMAT: ${SPARK_INPUT_FORMAT:-auto}
+    JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+    PYTHONPATH: /opt/metropt
+  volumes:
+    - ./airflow/dags:/opt/metropt/airflow/dags:ro
+    - ./backend:/opt/metropt/backend:ro
+    - ./data:/opt/metropt/data
+    - ./models:/opt/metropt/models
+    - mlflow_data:/mlflow
+    - airflow_logs:/opt/airflow/logs
+  user: "${AIRFLOW_UID:-50000}:0"
+  depends_on:
+    postgres:
+      condition: service_healthy
+    kafka:
+      condition: service_healthy
+    mlflow:
+      condition: service_healthy
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment:
+      DATASET_PATH: /app/data/raw/dataset_train.csv
+      ALERT_DB_PATH: /app/data/alerts.db
+      PROCESSED_DATA_PATH: /app/data/processed
+      SPARK_MLLIB_METADATA_PATH: /app/models/spark_mllib/metadata.json
+      SPARK_MLLIB_PREDICTIONS_PATH: /app/data/predictions/spark_mllib
+      CONTAMINATION: ${CONTAMINATION:-0.01}
+      N_ESTIMATORS: ${N_ESTIMATORS:-200}
+      MAX_TRAINING_SAMPLES: ${MAX_TRAINING_SAMPLES:-100000}
+      TRAINING_CHUNK_SIZE: ${TRAINING_CHUNK_SIZE:-100000}
+      WARNING_DEVIATION_THRESHOLD: ${WARNING_DEVIATION_THRESHOLD:-3}
+      CRITICAL_DEVIATION_THRESHOLD: ${CRITICAL_DEVIATION_THRESHOLD:-5}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_TOPIC: metropt.telemetry.raw
+      KAFKA_API_VERSION: ${KAFKA_API_VERSION:-3.3.2}
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
+    volumes:
+      - ./data:/app/data
+      - ./models:/app/models
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-5173}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow", "-d", "airflow"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  kafka:
+    image: apache/kafka:4.1.1
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:9092,EXTERNAL://0.0.0.0:29092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_HEAP_OPTS: -Xms256M -Xmx512M
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+    ports:
+      - "127.0.0.1:${KAFKA_PORT:-9092}:29092"
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test:
+        - CMD
+        - /opt/kafka/bin/kafka-broker-api-versions.sh
+        - --bootstrap-server
+        - localhost:9092
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  kafka-connect:
+    image: apache/kafka:4.1.1
+    command:
+      - bash
+      - -ec
+      - |
+        mkdir -p /tmp/kafka-connect-plugins
+        cp /opt/kafka/libs/connect-file-4.1.1.jar /tmp/kafka-connect-plugins/
+        cat > /tmp/connect-distributed.properties <<'EOF'
+        bootstrap.servers=kafka:9092
+        group.id=metropt-connect
+        config.storage.topic=connect-configs
+        config.storage.replication.factor=1
+        offset.storage.topic=connect-offsets
+        offset.storage.replication.factor=1
+        status.storage.topic=connect-status
+        status.storage.replication.factor=1
+        key.converter=org.apache.kafka.connect.storage.StringConverter
+        value.converter=org.apache.kafka.connect.storage.StringConverter
+        offset.flush.interval.ms=10000
+        rest.host.name=0.0.0.0
+        rest.port=8083
+        plugin.path=/tmp/kafka-connect-plugins
+        EOF
+        exec /opt/kafka/bin/connect-distributed.sh /tmp/connect-distributed.properties
+    environment:
+      KAFKA_HEAP_OPTS: -Xms256M -Xmx512M
+    ports:
+      - "127.0.0.1:${KAFKA_CONNECT_PORT:-8083}:8083"
+    volumes:
+      - ./data:/opt/metropt/data
+    depends_on:
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - exec 3<>/dev/tcp/127.0.0.1/8083
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+
+  mlflow:
+    build:
+      context: .
+      dockerfile: mlflow/Dockerfile
+    image: predictive-maintenance-mlflow:local
+    command:
+      - mlflow
+      - server
+      - --backend-store-uri
+      - sqlite:////mlflow/mlflow.db
+      - --default-artifact-root
+      - file:///mlflow/artifacts
+      - --host
+      - 0.0.0.0
+      - --port
+      - "5000"
+    ports:
+      - "127.0.0.1:${MLFLOW_PORT:-5000}:5000"
+    volumes:
+      - mlflow_data:/mlflow
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v3.3.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --web.enable-lifecycle
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.6.0
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USERNAME:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-local-dev-only-change-me}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      prometheus:
+        condition: service_started
+    restart: unless-stopped
+
+  airflow-init:
+    <<: *airflow-common
+    command:
+      - bash
+      - -c
+      - |
+        airflow db migrate
+        if ! airflow users list --output json | python -c 'import json,sys; sys.exit(0 if any(user.get("username") == sys.argv[1] for user in json.load(sys.stdin)) else 1)' "$${_AIRFLOW_WWW_USER_USERNAME}"; then
+          airflow users create \
+            --username "$${_AIRFLOW_WWW_USER_USERNAME}" \
+            --password "$${_AIRFLOW_WWW_USER_PASSWORD}" \
+            --firstname Local \
+            --lastname Admin \
+            --role Admin \
+            --email airflow@example.local
+        fi
+    restart: "no"
+
+  airflow-webserver:
+    <<: *airflow-common
+    command: webserver
+    ports:
+      - "127.0.0.1:${AIRFLOW_WEBSERVER_PORT:-8080}:8080"
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  kafka-exporter:
+    image: danielqsj/kafka-exporter:v1.8.0
+    profiles: ["monitoring-full"]
+    command:
+      - --kafka.server=kafka:9092
+    ports:
+      - "127.0.0.1:${KAFKA_EXPORTER_PORT:-9308}:9308"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
+
+  superset:
+    image: apache/superset:4.1.1
+    profiles: ["bi"]
+    environment:
+      SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY:-local-dev-only-change-me-superset}
+      SUPERSET_LOAD_EXAMPLES: "no"
+    command:
+      - bash
+      - -ec
+      - |
+        superset db upgrade
+        superset fab create-admin \
+          --username "${SUPERSET_ADMIN_USERNAME:-admin}" \
+          --firstname Local \
+          --lastname Admin \
+          --email superset@example.local \
+          --password "${SUPERSET_ADMIN_PASSWORD:-local-dev-only-change-me}" || true
+        superset init
+        exec /usr/bin/run-server.sh
+    ports:
+      - "127.0.0.1:${SUPERSET_PORT:-8088}:8088"
+    volumes:
+      - superset_data:/app/superset_home
+      - ./data:/opt/metropt/data:ro
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8088/health', timeout=3)"
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    restart: unless-stopped
+
+volumes:
+  kafka_data:
+  postgres_data:
+  airflow_logs:
+  mlflow_data:
+  prometheus_data:
+  grafana_data:
+  superset_data:
