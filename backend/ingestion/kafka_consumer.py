@@ -16,6 +16,14 @@ from kafka import KafkaConsumer
 from backend.ingestion.kafka_config import read_kafka_api_version
 
 
+def _normalize_csv_header(csv_header: list[str]) -> list[str]:
+    """Use the named column when MetroPT3(AirCompressor).csv prefixes an index."""
+    normalized = list(csv_header)
+    if normalized and "timestamp" in normalized and normalized[0] != "timestamp":
+        normalized = normalized[1:]
+    return normalized
+
+
 def _decode_event(message, input_format: str = "json", csv_header: list[str] | None = None) -> dict | None:
     if message.value is None:
         raise ValueError("event value cannot be empty")
@@ -23,7 +31,15 @@ def _decode_event(message, input_format: str = "json", csv_header: list[str] | N
     if input_format == "csv":
         if not csv_header:
             raise ValueError("CSV input requires a header from the source dataset")
+        if len(csv_header) and "timestamp" in csv_header and csv_header[0] != "timestamp":
+            csv_header = list(csv_header[1:])
+        elif csv_header and csv_header[0] == "timestamp":
+            csv_header = list(csv_header)
         values = next(csv.reader([value], strict=True))
+        if len(values) == len(csv_header) + 1 and csv_header and csv_header[0] == "timestamp":
+            # The upstream MetroPT CSV starts with an unnamed row index column;
+            # drop it so timestamp and sensor values stay aligned.
+            values = values[1:]
         if values == csv_header:
             return None
         if len(values) != len(csv_header):
@@ -69,9 +85,31 @@ def _decode_event(message, input_format: str = "json", csv_header: list[str] | N
     return payload
 
 
+def default_dataset_path() -> str:
+    """Resolve the configured dataset, falling back to the bundled MetroPT CSV.
+
+    Supports both legacy ``dataset_train.csv`` and ``MetroPT3(AirCompressor).csv``
+    without renaming or duplicating the raw file.
+    """
+    configured = os.getenv("DATASET_PATH")
+    if configured:
+        return configured
+    candidates = [
+        Path("data/raw/dataset_train.csv"),
+        Path("data/raw/MetroPT3(AirCompressor).csv"),
+        Path(__file__).resolve().parents[2] / "data" / "raw" / "dataset_train.csv",
+        Path(__file__).resolve().parents[2] / "data" / "raw" / "MetroPT3(AirCompressor).csv",
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    return str(candidates[0])
+
+
 def _read_csv_header(path: str | Path) -> list[str]:
     with Path(path).open("r", encoding="utf-8-sig", newline="") as source:
         header = next(csv.reader(source), [])
+    header = _normalize_csv_header(header)
     if not header or "timestamp" not in header or len(header) != len(set(header)):
         raise ValueError("CSV header must contain unique columns including timestamp")
     return header
@@ -191,7 +229,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--csv-header-file",
-        default=os.getenv("DATASET_PATH", "data/raw/dataset_train.csv"),
+        default=default_dataset_path(),
         help="CSV file used to read the header when consuming Kafka Connect records",
     )
     args = parser.parse_args()

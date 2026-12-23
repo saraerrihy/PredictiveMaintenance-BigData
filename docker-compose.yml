@@ -31,7 +31,7 @@ x-airflow-common: &airflow-common
     SPARK_MLLIB_PREDICTIONS_PATH: /opt/metropt/data/predictions/spark_mllib
     _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_ADMIN_USERNAME:-admin}
     _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?Set AIRFLOW_ADMIN_PASSWORD in .env}
-    DATASET_PATH: /opt/metropt/data/raw/dataset_train.csv
+    DATASET_PATH: ${DATASET_PATH:-/opt/metropt/data/raw/MetroPT3(AirCompressor).csv}
     PROCESSED_DATA_PATH: /opt/metropt/data/processed
     SPARK_INPUT_FORMAT: ${SPARK_INPUT_FORMAT:-auto}
     JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
@@ -58,7 +58,7 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     environment:
-      DATASET_PATH: /app/data/raw/dataset_train.csv
+      DATASET_PATH: ${DATASET_PATH:-/app/data/raw/MetroPT3(AirCompressor).csv}
       ALERT_DB_PATH: /app/data/alerts.db
       PROCESSED_DATA_PATH: /app/data/processed
       SPARK_MLLIB_METADATA_PATH: /app/models/spark_mllib/metadata.json
@@ -184,12 +184,12 @@ services:
           cat >> /tmp/connect-distributed.properties <<'EOF2'
         rest.extension.classes=org.apache.kafka.connect.rest.basic.auth.extension.BasicAuthSecurityRestExtension
         EOF2
-          cat > /tmp/kafka-connect-jaas.conf <<EOF3
+          printf '%s:%s\n' "${KAFKA_CONNECT_USER}" "${KAFKA_CONNECT_PASSWORD}" > /tmp/kafka-connect-password.properties
+          chmod 600 /tmp/kafka-connect-password.properties
+          cat > /tmp/kafka-connect-jaas.conf <<'EOF3'
         KafkaConnect {
-          org.apache.kafka.common.security.plain.PlainLoginModule required
-          username="${KAFKA_CONNECT_USER}"
-          password="${KAFKA_CONNECT_PASSWORD}"
-          user_${KAFKA_CONNECT_USER}="${KAFKA_CONNECT_PASSWORD}";
+          org.apache.kafka.connect.rest.basic.auth.extension.PropertyFileLoginModule required
+          file="/tmp/kafka-connect-password.properties";
         };
         EOF3
           export KAFKA_OPTS="-Djava.security.auth.login.config=/tmp/kafka-connect-jaas.conf"

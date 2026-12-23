@@ -16,7 +16,10 @@ from backend.telemetry import NON_SENSOR_COLUMNS
 
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_DATA = ROOT / "data" / "raw" / "dataset_train.csv"
+_RAW_DIR = ROOT / "data" / "raw"
+_LEGACY_DATA = _RAW_DIR / "dataset_train.csv"
+_ACTUAL_DATA = _RAW_DIR / "MetroPT3(AirCompressor).csv"
+DEFAULT_DATA = _LEGACY_DATA if _LEGACY_DATA.is_file() or not _ACTUAL_DATA.is_file() else _ACTUAL_DATA
 MODEL_PATH = ROOT / "models" / "isolation_forest.joblib"
 METADATA_PATH = ROOT / "models" / "metadata.json"
 TIMESTAMP = "timestamp"
@@ -61,9 +64,11 @@ if WARNING_DEVIATION_THRESHOLD <= 0 or CRITICAL_DEVIATION_THRESHOLD <= WARNING_D
 
 def feature_frame(frame: pd.DataFrame) -> pd.DataFrame:
     """Return numeric sensor features and cyclic time features."""
+    frame = _normalize_unnamed_columns(frame)
     features = frame.drop(columns=[TIMESTAMP], errors="ignore").copy()
     features = features.select_dtypes(include=["number", "bool"])
     features = features.drop(columns=list(NON_SENSOR_COLUMNS), errors="ignore")
+    features = features.drop(columns=[name for name in features.columns if str(name).startswith("Unnamed:")], errors="ignore")
     features = features.replace([np.inf, -np.inf], np.nan)
     if TIMESTAMP in frame.columns:
         dt = pd.to_datetime(frame[TIMESTAMP], errors="coerce")
@@ -116,7 +121,13 @@ def load_recent_data(path: Path, max_rows: int = 30_000) -> pd.DataFrame:
     lines = lines[-max_rows:]
     if not lines:
         return pd.DataFrame()
-    return pd.read_csv(BytesIO(header + b"\n".join(lines)))
+    return _normalize_unnamed_columns(pd.read_csv(BytesIO(header + b"\n".join(lines))))
+
+
+def _normalize_unnamed_columns(frame: pd.DataFrame) -> pd.DataFrame:
+    """Drop pandas index columns (e.g. 'Unnamed: 0') produced by upstream MetroPT CSV exports."""
+    unnamed = [name for name in frame.columns if str(name).startswith("Unnamed:")]
+    return frame.drop(columns=unnamed, errors="ignore") if unnamed else frame
 
 
 def score_data(frame: pd.DataFrame) -> tuple[pd.DataFrame, str]:

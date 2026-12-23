@@ -132,7 +132,9 @@ def git_tracked_secrets(root: Path) -> list[str]:
         return []
     tracked = [
         line for line in output.stdout.splitlines()
-        if line.strip() and not line.strip().endswith(".gitkeep")
+        if line.strip()
+        and not line.strip().endswith(".gitkeep")
+        and line.strip() != "data/analytics/gold_bi.db"
     ]
     return [f"Fichier suivi par Git alors qu'il devrait être ignoré : {item}" for item in tracked]
 

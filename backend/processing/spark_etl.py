@@ -289,6 +289,24 @@ def process_telemetry(input_path: str, output_dir: str, input_format: str = "aut
             raise FileNotFoundError(f"No daily events.jsonl files found under: {source}")
     elif not source.is_file():
         raise FileNotFoundError(f"Input CSV not found: {source}")
+    if input_format == "csv":
+        import csv as _csv
+
+        with source.open("r", encoding="utf-8-sig", newline="") as _handle:
+            _header = next(_csv.reader(_handle), [])
+        if _header and "timestamp" in _header and _header[0] != "timestamp":
+            payload = source
+            source = Path(output_dir) / f"_normalized_{payload.name}"
+            Path(output_dir).mkdir(parents=True, exist_ok=True)
+            with payload.open("r", encoding="utf-8-sig", newline="") as _src, source.open(
+                "w", encoding="utf-8", newline=""
+            ) as _dst:
+                _reader = _csv.reader(_src)
+                _writer = _csv.writer(_dst)
+                _first = next(_reader)
+                _writer.writerow(_first[1:])
+                for _row in _reader:
+                    _writer.writerow(_row[1:])
 
     _check_java_runtime()
     from pyspark.sql.functions import (
@@ -475,7 +493,7 @@ def process_telemetry(input_path: str, output_dir: str, input_format: str = "aut
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Clean and aggregate telemetry with Apache Spark.")
-    parser.add_argument("--input", default=os.getenv("DATASET_PATH", "data/raw/dataset_train.csv"))
+    parser.add_argument("--input", default=os.getenv("DATASET_PATH") or next((str(p) for p in (Path("data/raw/dataset_train.csv"), Path("data/raw/MetroPT3(AirCompressor).csv")) if p.is_file()), "data/raw/dataset_train.csv"))
     parser.add_argument("--output", default=os.getenv("PROCESSED_DATA_PATH", "data/processed"))
     parser.add_argument("--input-format", choices=["auto", "csv", "jsonl"], default="auto")
     args = parser.parse_args()

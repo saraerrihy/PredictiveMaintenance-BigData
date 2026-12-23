@@ -11,6 +11,7 @@ import pandas as pd
 from kafka import KafkaProducer
 
 from backend.ingestion.kafka_config import read_kafka_api_version
+from backend.ingestion.kafka_consumer import default_dataset_path
 
 
 def _json_number(value):
@@ -112,7 +113,7 @@ def publish_csv(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Publish MetroPT telemetry events to Kafka.")
-    parser.add_argument("--input", default=os.getenv("DATASET_PATH", "data/raw/dataset_train.csv"))
+    parser.add_argument("--input", default=default_dataset_path())
     parser.add_argument("--topic", default=os.getenv("KAFKA_TOPIC", "metropt.telemetry.raw"))
     parser.add_argument("--bootstrap-servers", default=os.getenv("KAFKA_BOOTSTRAP_SERVERS", "127.0.0.1:9092"))
     parser.add_argument("--chunk-size", type=int, default=5_000)

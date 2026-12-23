@@ -82,7 +82,7 @@ def inspect_dataset_provenance(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Inspect local MetroPT CSV provenance metadata.")
-    parser.add_argument("--input", default=os.getenv("DATASET_PATH", "data/raw/dataset_train.csv"))
+    parser.add_argument("--input", default=os.getenv("DATASET_PATH") or next((str(p) for p in (Path("data/raw/dataset_train.csv"), Path("data/raw/MetroPT3(AirCompressor).csv")) if p.is_file()), "data/raw/dataset_train.csv"))
     parser.add_argument("--full-hash", action="store_true", help="Hash the entire file instead of the first 16 MiB")
     parser.add_argument("--output", type=Path, help="Optional JSON output path")
     args = parser.parse_args()

@@ -341,7 +341,7 @@ def build_dashboard(path_string: str, limit: int, model_stamp: tuple[int, int], 
     scored, model_status = score_data(frame)
     sensors = [
         name for name in frame.select_dtypes(include=["number", "bool"]).columns
-        if name not in NON_SENSOR_COLUMNS
+        if name not in NON_SENSOR_COLUMNS and not str(name).startswith("Unnamed:")
     ]
     if not sensors:
         raise ValueError("Le dataset ne contient aucune colonne de capteur numÃ©rique.")

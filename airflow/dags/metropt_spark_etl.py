@@ -16,8 +16,19 @@ from backend.ingestion.kafka_consumer import _read_csv_header, consume_topic
 from backend.processing.spark_etl import process_telemetry as run_spark_etl
 
 
+def _configured_dataset_path() -> str:
+    for candidate in (
+        os.getenv("DATASET_PATH"),
+        str(PROJECT_ROOT / "data" / "raw" / "dataset_train.csv"),
+        str(PROJECT_ROOT / "data" / "raw" / "MetroPT3(AirCompressor).csv"),
+    ):
+        if candidate and Path(candidate).is_file():
+            return candidate
+    return os.getenv("DATASET_PATH", str(PROJECT_ROOT / "data" / "raw" / "dataset_train.csv"))
+
+
 def archive_kafka_telemetry() -> dict:
-    source_csv = os.getenv("DATASET_PATH", str(PROJECT_ROOT / "data" / "raw" / "dataset_train.csv"))
+    source_csv = _configured_dataset_path()
     input_format = os.getenv("KAFKA_INPUT_FORMAT", "csv")
     csv_header = _read_csv_header(source_csv) if input_format == "csv" else None
     return consume_topic(
@@ -33,7 +44,7 @@ def archive_kafka_telemetry() -> dict:
 
 
 def run_batch_etl() -> dict:
-    source_csv = os.getenv("DATASET_PATH", str(PROJECT_ROOT / "data" / "raw" / "dataset_train.csv"))
+    source_csv = _configured_dataset_path()
     output_dir = os.getenv("PROCESSED_DATA_PATH", str(PROJECT_ROOT / "data" / "processed"))
     input_format = os.getenv("SPARK_INPUT_FORMAT", "auto")
     archive_dir = Path(os.getenv("KAFKA_OUTPUT_DIR", str(PROJECT_ROOT / "data" / "ingested")))

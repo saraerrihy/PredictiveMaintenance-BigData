@@ -80,7 +80,7 @@ def stage_csv(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Stage MetroPT data for a Kafka Connect file-source replay.")
-    parser.add_argument("--input", default=os.getenv("DATASET_PATH", "data/raw/dataset_train.csv"))
+    parser.add_argument("--input", default=os.getenv("DATASET_PATH") or next((str(p) for p in (Path("data/raw/dataset_train.csv"), Path("data/raw/MetroPT3(AirCompressor).csv")) if p.is_file()), "data/raw/dataset_train.csv"))
     parser.add_argument("--inbox", default="data/ingestion/inbox")
     parser.add_argument("--max-rows", type=int, help="Copy only this many data rows for a bounded replay")
     parser.add_argument("--copy", action="store_true", help="Copy the full dataset instead of creating a hard link")
