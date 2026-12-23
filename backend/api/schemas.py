@@ -170,3 +170,30 @@ class SparkMllibPredictionsResponse(BaseModel):
     offset: int = 0
     limit: int = 50
     items: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class RetentionPolicyResponse(BaseModel):
+    version: str | None = None
+    effective_date: str | None = None
+    policies: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    purge_mode: str | None = None
+    audit_log: str | None = None
+
+
+class RetentionPlanResponse(BaseModel):
+    generated_at: str
+    data_dir: str
+    policy: dict[str, int]
+    delete_count: int
+    entries: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class MetadataCatalogResponse(BaseModel):
+    generated_at: str | None = None
+    version: str | None = None
+    dataset: dict[str, Any] = Field(default_factory=dict)
+    columns: list[dict[str, Any]] = Field(default_factory=list)
+    layers: list[dict[str, Any]] = Field(default_factory=list)
+    kafka: dict[str, Any] = Field(default_factory=dict)
+    retention: dict[str, Any] = Field(default_factory=dict)
+    rgpd: dict[str, Any] = Field(default_factory=dict)

@@ -175,7 +175,7 @@ def consume_topic(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Archive Kafka telemetry events to daily JSONL files.")
-    parser.add_argument("--topic", default=os.getenv("KAFKA_TOPIC", "compressor-telemetry"))
+    parser.add_argument("--topic", default=os.getenv("KAFKA_TOPIC", "metropt.telemetry.raw"))
     parser.add_argument("--bootstrap-servers", default=os.getenv("KAFKA_BOOTSTRAP_SERVERS", "127.0.0.1:9092"))
     parser.add_argument("--output", default=os.getenv("KAFKA_OUTPUT_DIR", "data/ingested"))
     parser.add_argument("--group-id", default=os.getenv("KAFKA_GROUP_ID", "metropt-jsonl-archive"))

@@ -70,7 +70,13 @@ from backend.processing.analytics_sql import (
 from backend.telemetry import NON_SENSOR_COLUMNS
 
 
-def _validate_with_great_expectations(silver, gold, gold_hourly=None, gold_sensor_summary=None) -> dict:
+def _validate_with_great_expectations(
+    silver,
+    gold,
+    gold_hourly=None,
+    gold_sensor_summary=None,
+    gold_duty_cycle=None,
+) -> dict:
     os.environ.setdefault("GX_ANALYTICS_ENABLED", "false")
     import great_expectations as gx
 
@@ -134,9 +140,39 @@ def _validate_with_great_expectations(silver, gold, gold_hourly=None, gold_senso
                 gx.expectations.ExpectColumnValuesToBeBetween(column="null_rate", min_value=0.0, max_value=1.0),
             ),
         ])
+    if gold_duty_cycle is not None:
+        duty_batch = get_batch(gold_duty_cycle, "gold_duty_cycle")
+        checks.extend([
+            (
+                "gold_duty_cycle_event_date_unique",
+                duty_batch,
+                gx.expectations.ExpectColumnValuesToBeUnique(column="event_date"),
+            ),
+            (
+                "gold_duty_cycle_record_count_positive",
+                duty_batch,
+                gx.expectations.ExpectColumnValuesToBeBetween(column="record_count", min_value=1),
+            ),
+        ])
+        for duty_column in _duty_cycle_signal_columns(gold_duty_cycle):
+            checks.append((
+                f"gold_duty_cycle_{duty_column}_bounds",
+                duty_batch,
+                gx.expectations.ExpectColumnValuesToBeBetween(
+                    column=duty_column,
+                    min_value=0.0,
+                    max_value=1.0,
+                ),
+            ))
     return _summarize_quality_checks(
         [(name, batch.validate(expectation)) for name, batch, expectation in checks]
     )
+
+
+def _duty_cycle_signal_columns(gold_duty_cycle) -> list[str]:
+    """Return the *_duty_cycle columns present on the Gold duty-cycle frame."""
+    columns = list(getattr(gold_duty_cycle, "columns", []) or [])
+    return [name for name in columns if str(name).endswith("_duty_cycle")]
 
 
 def _summarize_quality_checks(validation_results) -> dict:
@@ -167,10 +203,13 @@ def _write_delta_layers(
     extra = extra_gold_layers or {}
     hourly_df = extra["gold_hourly"][0] if "gold_hourly" in extra else None
     summary_df = extra["gold_sensor_summary"][0] if "gold_sensor_summary" in extra else None
+    duty_cycle_df = extra["gold_duty_cycle"][0] if "gold_duty_cycle" in extra else None
     if hourly_df is None and summary_df is None:
         quality_report = _validate_with_great_expectations(silver, gold)
     else:
-        quality_report = _validate_with_great_expectations(silver, gold, hourly_df, summary_df)
+        quality_report = _validate_with_great_expectations(
+            silver, gold, hourly_df, summary_df, duty_cycle_df
+        )
     if quality_report["success"]:
         silver.write.format("delta").mode("overwrite").partitionBy("event_date").save(str(silver_path))
         gold.write.format("delta").mode("overwrite").save(str(gold_path))

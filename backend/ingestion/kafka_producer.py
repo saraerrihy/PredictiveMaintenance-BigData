@@ -113,7 +113,7 @@ def publish_csv(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Publish MetroPT telemetry events to Kafka.")
     parser.add_argument("--input", default=os.getenv("DATASET_PATH", "data/raw/dataset_train.csv"))
-    parser.add_argument("--topic", default=os.getenv("KAFKA_TOPIC", "compressor-telemetry"))
+    parser.add_argument("--topic", default=os.getenv("KAFKA_TOPIC", "metropt.telemetry.raw"))
     parser.add_argument("--bootstrap-servers", default=os.getenv("KAFKA_BOOTSTRAP_SERVERS", "127.0.0.1:9092"))
     parser.add_argument("--chunk-size", type=int, default=5_000)
     parser.add_argument("--max-rows", type=int, default=0, help="Maximum rows for a bounded run; 0 streams the full CSV")

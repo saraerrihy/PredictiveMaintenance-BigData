@@ -43,6 +43,19 @@ def run_batch_etl() -> dict:
     return run_spark_etl(source_csv, output_dir, input_format)
 
 
+def run_export_bi() -> dict:
+    """Export the latest Gold Delta snapshots into SQLite for Superset."""
+    from backend.processing.export_bi import export_gold_to_sqlite
+
+    return export_gold_to_sqlite(
+        processed_dir=os.getenv("PROCESSED_DATA_PATH", "/opt/metropt/data/processed"),
+        output_path=os.getenv(
+            "BI_SQLITE_PATH",
+            "/opt/metropt/data/analytics/gold_bi.db",
+        ),
+    )
+
+
 def run_spark_mllib_training() -> dict:
     from backend.ml.spark_mllib import train_spark_mllib
 
@@ -84,6 +97,10 @@ with DAG(
         task_id="train_spark_mllib_model",
         python_callable=run_spark_mllib_training,
     )
-    ingestion_task >> etl_task >> mllib_task
+    bi_export_task = PythonOperator(
+        task_id="export_gold_to_superset",
+        python_callable=run_export_bi,
+    )
+    ingestion_task >> etl_task >> mllib_task >> bi_export_task
 
 

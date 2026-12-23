@@ -48,14 +48,14 @@ Configurer un broker Kafka accessible, puis lancer le consommateur dans un termi
 
 ```powershell
 $env:KAFKA_BOOTSTRAP_SERVERS = "localhost:9092"
-python -m backend.ingestion.kafka_consumer --topic compressor-telemetry
+python -m backend.ingestion.kafka_consumer --topic metropt.telemetry.raw
 ```
 
 Dans un second terminal, lancer le producteur :
 
 ```powershell
 $env:KAFKA_BOOTSTRAP_SERVERS = "localhost:9092"
-python -m backend.ingestion.kafka_producer --input data/raw/dataset_train.csv --topic compressor-telemetry
+python -m backend.ingestion.kafka_producer --input data/raw/dataset_train.csv --topic metropt.telemetry.raw
 ```
 
 Les commandes acceptent `--max-rows` ou `--max-messages` pour exécuter un lot borné. La valeur par défaut traite tout le CSV côté producteur et consomme en continu côté consommateur.

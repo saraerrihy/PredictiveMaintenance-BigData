@@ -1,0 +1,37 @@
+{
+  "version": "1.0",
+  "effective_date": "2026-12-23",
+  "description": "Politique de rétention locale MetroPT. Les délais sont des valeurs de développement; le responsable de données doit les valider avant tout déploiement hors poste local.",
+  "policies": {
+    "archives": {
+      "retention_days": 30,
+      "owner": "Equipe Data Engineering",
+      "reason": "Archives JSONL Kafka et fichiers CSV stagés dans l'inbox; nécessaires au rejeu et à la traçabilité."
+    },
+    "lakehouse": {
+      "retention_days": 90,
+      "owner": "Equipe Data Engineering",
+      "reason": "Tables Delta Bronze/Silver/Gold sous data/processed et rapport qualité."
+    },
+    "quality": {
+      "retention_days": 90,
+      "owner": "Data Quality",
+      "reason": "Rapport quality.json associé aux couches Delta."
+    },
+    "operational": {
+      "retention_days": 180,
+      "owner": "Exploitation",
+      "reason": "États d'alertes (SQLite) et bases opérationnelles locales."
+    },
+    "models": {
+      "retention_days": 365,
+      "owner": "Equipe ML",
+      "reason": "Pipeline et métadonnées du modèle Spark MLlib."
+    }
+  },
+  "security": {
+    "purge_mode": "plan-par-defaut",
+    "confirm_required": true,
+    "audit_log": "data/retention/audit.jsonl"
+  }
+}

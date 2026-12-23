@@ -77,6 +77,7 @@ services:
     volumes:
       - ./data:/app/data
       - ./models:/app/models
+      - ./backend:/app/backend:ro
     healthcheck:
       test:
         - CMD
@@ -175,9 +176,32 @@ services:
         rest.port=8083
         plugin.path=/tmp/kafka-connect-plugins
         EOF
+        if [ -n "${KAFKA_CONNECT_PASSWORD:-}" ]; then
+          if [ -z "${KAFKA_CONNECT_USER:-}" ]; then
+            echo "KAFKA_CONNECT_USER must be set when KAFKA_CONNECT_PASSWORD is set" >&2
+            exit 1
+          fi
+          cat >> /tmp/connect-distributed.properties <<'EOF2'
+        rest.extension.classes=org.apache.kafka.connect.rest.basic.auth.extension.BasicAuthSecurityRestExtension
+        EOF2
+          cat > /tmp/kafka-connect-jaas.conf <<EOF3
+        KafkaConnect {
+          org.apache.kafka.common.security.plain.PlainLoginModule required
+          username="${KAFKA_CONNECT_USER}"
+          password="${KAFKA_CONNECT_PASSWORD}"
+          user_${KAFKA_CONNECT_USER}="${KAFKA_CONNECT_PASSWORD}";
+        };
+        EOF3
+          export KAFKA_OPTS="-Djava.security.auth.login.config=/tmp/kafka-connect-jaas.conf"
+          echo "Kafka Connect REST Basic auth enabled for user ${KAFKA_CONNECT_USER}"
+        else
+          echo "WARNING: KAFKA_CONNECT_PASSWORD is not set; Kafka Connect REST API is unauthenticated (local only)" >&2
+        fi
         exec /opt/kafka/bin/connect-distributed.sh /tmp/connect-distributed.properties
     environment:
       KAFKA_HEAP_OPTS: -Xms256M -Xmx512M
+      KAFKA_CONNECT_USER: ${KAFKA_CONNECT_USER:-}
+      KAFKA_CONNECT_PASSWORD: ${KAFKA_CONNECT_PASSWORD:-}
     ports:
       - "127.0.0.1:${KAFKA_CONNECT_PORT:-8083}:8083"
     volumes:

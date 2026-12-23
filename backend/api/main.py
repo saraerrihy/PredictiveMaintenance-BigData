@@ -27,14 +27,27 @@ from backend.api.schemas import (
     GoldAnalyticsResponse,
     HealthResponse,
     IngestionStatusResponse,
+    MetadataCatalogResponse,
     ModelConfigResponse,
     QualityReportResponse,
+    RetentionPlanResponse,
+    RetentionPolicyResponse,
     SparkMllibPredictionsResponse,
 )
+from backend.governance.metadata_catalog import build_catalog
+from backend.governance.retention import effective_days, load_policy, plan_purge
 from backend.ingestion.archive import load_recent_events
 from backend.ml.pipeline import CONTAMINATION, CRITICAL_DEVIATION_THRESHOLD, MAX_TRAINING_SAMPLES, N_ESTIMATORS, TRAINING_CHUNK_SIZE, WARNING_DEVIATION_THRESHOLD, DEFAULT_DATA, METADATA_PATH, MODEL_PATH, TIMESTAMP, load_recent_data, score_data
 from backend.processing.delta_reader import delta_table_metadata, read_delta_table
 from backend.telemetry import NON_SENSOR_COLUMNS
+
+
+RETENTION_POLICY_PATH = Path(
+    os.getenv(
+        "RETENTION_POLICY_PATH",
+        str(Path(__file__).resolve().parents[2] / "docs" / "retention-policy.json"),
+    )
+)
 
 
 app = FastAPI(title="Predictive Maintenance API", version="1.0.0")
@@ -74,6 +87,34 @@ app.add_middleware(
     allow_methods=["GET", "PATCH"],
     allow_headers=["*"],
 )
+
+
+# Optional API authentication. Disabled unless API_AUTH_TOKEN is set, so the
+# local demo and existing tests keep working unchanged. When configured, every
+# request except the health probe and Prometheus metrics must present the token
+# either as ``Authorization: Bearer <token>`` or ``X-API-Key: <token>``.
+API_AUTH_PUBLIC_PATHS = frozenset({"/api/health", "/metrics", "/docs", "/openapi.json", "/redoc"})
+
+
+def _api_auth_enabled() -> bool:
+    return bool(os.getenv("API_AUTH_TOKEN", "").strip())
+
+
+@app.middleware("http")
+async def enforce_optional_api_auth(request, call_next):
+    expected = os.getenv("API_AUTH_TOKEN", "").strip()
+    if expected and request.url.path not in API_AUTH_PUBLIC_PATHS:
+        bearer = request.headers.get("authorization", "")
+        token = request.headers.get("x-api-key", "")
+        if bearer.lower().startswith("bearer "):
+            token = bearer[7:].strip()
+        if not token or token != expected:
+            from fastapi.responses import JSONResponse
+
+            response = JSONResponse(status_code=401, content={"detail": "Missing or invalid API token."})
+            HTTP_REQUESTS.labels(request.method, "401").inc()
+            return response
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -849,3 +890,47 @@ def report_summary(
         ],
         "sensor_quality": result["sensor_summary"],
     }
+
+
+@app.get("/api/governance/retention", response_model=RetentionPolicyResponse)
+def governance_retention_policy() -> dict:
+    """Return the versioned retention policy and audit configuration."""
+    try:
+        policy = load_policy(RETENTION_POLICY_PATH)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail=f"Politique de rétention indisponible : {exc}") from exc
+    security = policy.get("security") if isinstance(policy.get("security"), dict) else {}
+    return {
+        "version": policy.get("version"),
+        "effective_date": policy.get("effective_date"),
+        "policies": policy.get("policies", {}),
+        "purge_mode": security.get("purge_mode"),
+        "audit_log": security.get("audit_log"),
+    }
+
+
+@app.get("/api/governance/retention/plan", response_model=RetentionPlanResponse)
+def governance_retention_plan() -> dict:
+    """Dry-run: list entries eligible for purge without deleting anything."""
+    try:
+        policy = load_policy(RETENTION_POLICY_PATH)
+        days = effective_days(policy)
+        plan = plan_purge(INGESTION_DIR.parent, days)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail=f"Plan de rétention indisponible : {exc}") from exc
+    return {
+        "generated_at": plan["generated_at"],
+        "data_dir": plan["data_dir"],
+        "policy": plan["policy"],
+        "delete_count": plan["delete_count"],
+        "entries": [entry for entry in plan["entries"] if entry["action"] == "delete"],
+    }
+
+
+@app.get("/api/governance/catalog", response_model=MetadataCatalogResponse)
+def governance_catalog() -> dict:
+    """Expose the structured metadata/RGPD catalog built from code and docs."""
+    try:
+        return build_catalog(RETENTION_POLICY_PATH if RETENTION_POLICY_PATH.is_file() else None)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail=f"Catalogue indisponible : {exc}") from exc

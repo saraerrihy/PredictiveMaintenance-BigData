@@ -65,3 +65,48 @@ nécessite une migration explicite; elle n'est pas écrasée automatiquement.
 Silver/Gold sont recalculées après validation GX. Le traitement ETL persiste
 les couches Delta sous `data/processed/` et le rapport de qualité sous
 `data/processed/quality.json`.
+## Catalogue final (métadonnées structurées)
+
+Généré le 2026-12-23T14:48:32.741145+00:00. Source machine : `docs/metadata_catalog.json`.
+
+| Colonne | Rôle | Sensible |
+|---|---|---|
+| `timestamp` | timestamp | non |
+| `TP2` | sensor | non |
+| `TP3` | sensor | non |
+| `H1` | sensor | non |
+| `DV_pressure` | sensor | non |
+| `Reservoirs` | sensor | non |
+| `Oil_temperature` | sensor | non |
+| `Flowmeter` | sensor | non |
+| `Motor_current` | sensor | non |
+| `Caudal_impulses` | binary_flag | non |
+| `COMP` | binary_flag | non |
+| `DV_eletric` | binary_flag | non |
+| `Towers` | binary_flag | non |
+| `MPG` | binary_flag | non |
+| `LPS` | binary_flag | non |
+| `Pressure_switch` | binary_flag | non |
+| `Oil_level` | binary_flag | non |
+| `gpsLong` | gps_metadata | oui |
+| `gpsLat` | gps_metadata | oui |
+| `gpsSpeed` | gps_metadata | oui |
+| `gpsQuality` | gps_metadata | oui |
+
+| Couche | Chemin | Format | Clé |
+|---|---|---|---|
+| Bronze | `data/processed/bronze` | Delta | event_id |
+| Silver | `data/processed/silver` | Delta | event_id |
+| Gold daily | `data/processed/gold` | Delta | event_date |
+| Gold hourly | `data/processed/gold_hourly` | Delta | event_date, event_hour |
+| Gold sensor summary | `data/processed/gold_sensor_summary` | Delta | sensor_name |
+| Gold duty cycle | `data/processed/gold_duty_cycle` | Delta | event_date |
+| BI snapshot | `data/analytics/gold_bi.db` | SQLite | - |
+
+### Registre RGPD simplifié
+
+| ID | Activité | Base légale | Rétention (j) |
+|---|---|---|---|
+| ROPA-01 | Ingestion télémétrie MetroPT via Kafka Connect | Intérêt légitime (art. 6.1.f) - à confirmer par le responsable | 30 |
+| ROPA-02 | Transformation Bronze/Silver/Gold et analytics | Intérêt légitime (art. 6.1.f) - à confirmer | 90 |
+| ROPA-03 | Entraînement et scoring MLlib | Intérêt légitime (art. 6.1.f) - à confirmer | 365 |

@@ -36,6 +36,37 @@ exécutable le socle local existant.
 
 ## Avancement de l'implémentation
 
+- **Terminé et vérifié en exécution réelle (2026-12-22) :** la chaîne complète
+  Kafka → archive JSONL → Spark Bronze/Silver/Gold → Great Expectations →
+  Spark SQL (4 tables Gold) → Spark MLlib KMeans → MLflow → Airflow a été
+  exécutée sur les 5000 événements archivés. Le DAG `metropt_spark_batch_etl`
+  s'est terminé `success` sur ses tâches ; 18 attentes GX passent (dont les
+  nouveaux contrôles `gold_duty_cycle`).
+- **Terminé — export BI Superset :** ajout de `backend/processing/export_bi.py`
+  (snapshots Delta Gold actifs → base SQLite `data/analytics/gold_bi.db`) et
+  d'une tâche DAG `export_gold_to_superset`. Superset est configuré (base
+  `MetroPT Gold BI`, datasets et charts).
+- **Terminé — authentification API optionnelle :** middleware `enforce_optional_api_auth`
+  activé uniquement si `API_AUTH_TOKEN` est défini (routes publiques
+  health/metrics/docs). 5 tests unitaires associés.
+- **Terminé — cohérence & tests :** topic par défaut aligné sur
+  `metropt.telemetry.raw`; couverture GX `gold_duty_cycle`; **50 tests backend**
+  passent dans le conteneur (`pytest backend/tests`), build Vite frontend OK.
+- **Validé en runtime réel :** backend, MLflow, Prometheus, Grafana, Superset,
+  Kafka, Kafka Connect, Airflow webserver/scheduler actifs et sains.
+- **Terminé (2026-12-23) — gouvernance, sécurité, catalogue, rétention :**
+  politique versionnée `docs/retention-policy.json` + outil `backend/governance/retention.py`
+  (plan par défaut, `execute --confirm` avec audit JSONL, purge des alertes résolues);
+  Basic auth REST Kafka Connect (Compose + `register_file_source.py`);
+  catalogue `docs/metadata_catalog.json` + endpoints `/api/governance/retention`,
+  `/api/governance/retention/plan`, `/api/governance/catalog`; contrôle
+  `backend/governance/compliance_check.py` (`compliant: true`); **68 tests backend** OK.
+- **Reste à faire :** livrables académiques (rapport, soutenance), validation
+  runtime de Kafka Connect avec Basic auth (reconstruction de l'image/redémarrage),
+  et validation des durées de rétention par le responsable de données.
+
+## Avancement initial de l'implémentation
+
 - **Terminé :** le code ne publie plus Silver/Gold lorsque les attentes Great
   Expectations échouent; deux tests unitaires couvrent succès et échec. La
   validation GX sur un vrai Spark reste à faire.

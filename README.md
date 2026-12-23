@@ -139,6 +139,19 @@ docker compose --env-file .env --profile bi up -d superset
 docker compose --env-file .env --profile monitoring-full up -d kafka-exporter
 ```
 
+Because Apache Superset cannot read Delta Lake natively, the Gold analytical
+tables are materialised into a SQLite database that Superset can query. The
+`export_gold_to_superset` task of the Airflow DAG runs this export automatically
+after the MLlib training; you can also trigger it manually:
+
+```powershell
+docker exec predictive-maintenance-backend-1 python -m backend.processing.export_bi
+```
+
+This writes `data/analytics/gold_bi.db` with the `gold`, `gold_hourly`,
+`gold_sensor_summary` and `gold_duty_cycle` tables. Superset connects to it via
+`sqlite:////opt/metropt/data/analytics/gold_bi.db` (database `MetroPT Gold BI`).
+
 ### Dataset provenance & Lakehouse API endpoints
 
 Inspect the local MetroPT CSV checksum and schema without modifying the file:

@@ -309,6 +309,60 @@ class ModelConfigTests(unittest.TestCase):
 
         return FakeFrame()
 
+    def test_delta_layers_forward_gold_duty_cycle_to_validation(self):
+        writes = []
+        bronze = self._fake_delta_frame("bronze", writes)
+        silver = self._fake_delta_frame("silver", writes)
+        gold = self._fake_delta_frame("gold", writes)
+        hourly = self._fake_delta_frame("hourly", writes)
+        summary = self._fake_delta_frame("summary", writes)
+        duty = self._fake_delta_frame("duty", writes)
+        captured = {}
+
+        def validate(_silver, _gold, _hourly=None, _summary=None, _duty=None):
+            captured["duty"] = _duty
+            return {"success": True, "expectations": []}
+
+        with (
+            patch(
+                "backend.processing.spark_etl._write_bronze_idempotently",
+                side_effect=lambda _frame, _path: writes.append("bronze"),
+            ),
+            patch(
+                "backend.processing.spark_etl._validate_with_great_expectations",
+                side_effect=validate,
+            ),
+        ):
+            result = _write_delta_layers(
+                bronze,
+                silver,
+                gold,
+                "bronze",
+                "silver",
+                "gold",
+                extra_gold_layers={
+                    "gold_hourly": (hourly, "gold_hourly"),
+                    "gold_sensor_summary": (summary, "gold_sensor_summary"),
+                    "gold_duty_cycle": (duty, "gold_duty_cycle"),
+                },
+            )
+
+        self.assertTrue(result["success"])
+        self.assertIs(captured["duty"], duty)
+        self.assertIn("duty", writes)
+
+    def test_duty_cycle_signal_columns_selects_only_duty_cycle_columns(self):
+        from backend.processing.spark_etl import _duty_cycle_signal_columns
+
+        class FakeFrame:
+            columns = ["event_date", "record_count", "COMP_duty_cycle", "LPS_duty_cycle"]
+
+        self.assertEqual(
+            _duty_cycle_signal_columns(FakeFrame()),
+            ["COMP_duty_cycle", "LPS_duty_cycle"],
+        )
+        self.assertEqual(_duty_cycle_signal_columns(object()), [])
+
     def test_existing_bronze_uses_insert_only_merge_by_event_id(self):
         calls = []
 
